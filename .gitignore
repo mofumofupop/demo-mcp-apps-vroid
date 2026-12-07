@@ -3,3 +3,4 @@ dist-view/
 .wrangler/
 .dev.vars*
 worker-configuration.d.ts
+_discord_images/
