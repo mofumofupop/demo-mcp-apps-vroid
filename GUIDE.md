@@ -1,311 +1,116 @@
-# MCP Apps × VRoid PoC Guide
+# MCP Apps × VRoid PoC ガイド
 
-Verify that a VRM avatar rendered with Three.js can run inside an MCP Apps view in ChatGPT and Claude, served from an MCP server on Cloudflare Workers.
+Cloudflare Workers 上の MCP サーバーから Three.js で描いた VRM アバターを配信し、ChatGPT と Claude の MCP Apps のビューで表示できるかを確かめる。
 
-## Scope
+デプロイ先は `https://mcp-apps-vroid-demo.mofumofupop.workers.dev/mcp` (Cloudflare アカウント mofumofupop)。
 
-- One tool `show_avatar` that opens a view and places the avatar at `(x, z)` on the ground (default spawn: `(0, 0)`)
-- No movement, animation, multi-user, or AI conversation
-- Model: `AvatarSample_H-lite.vrm` (already in this folder, ~18.9 MB)
+## 範囲
 
-## What to confirm
+- ツールは `show_avatar` の 1 つだけ。ビューを開き、地面の `(x, z)` にアバターを立たせる。初期位置は `(0, 0)`
+- 移動アニメーション、モーション、複数ユーザー、AI との会話は扱わない
+- モデルは VRoid のサンプル `AvatarSample_H-lite.vrm` (約 18.9 MB) を `public/avatar.vrm` として置いている
 
-| # | Check | Claude (web/desktop) | ChatGPT (web) |
+## 確認すること
+
+| # | 確認項目 | Claude (Web/デスクトップ) | ChatGPT (Web) |
 |---|---|---|---|
-| 1 | Connector can be added and `show_avatar` is called | | |
-| 2 | View renders (iframe appears) | | |
-| 3 | WebGL works and the VRM loads from the Worker | | |
-| 4 | Calling again with other `x`/`z` moves the avatar | | |
-| 5 | Display modes: inline / fullscreen | | |
-| 6 | Mobile app renders the view | | |
+| 1 | コネクタを追加でき、`show_avatar` が呼ばれる | | |
+| 2 | ビューが表示される (iframe が出る) | | |
+| 3 | WebGL が動き、Worker から VRM を読み込める | | |
+| 4 | 別の `x`/`z` で呼び直すとアバターが移動する | | |
+| 5 | 表示モードの切り替え (インライン/全画面) | | |
+| 6 | モバイルアプリでもビューが表示される | | |
 
-## Architecture
+## 構成
 
 ```
 Claude / ChatGPT ──MCP (Streamable HTTP)──▶ Worker /mcp
-        │                                     ├─ tool: show_avatar
-        │                                     └─ resource: ui://vroid-demo/view (single-file HTML)
-        └─ sandboxed iframe (view) ──fetch──▶ Worker static assets /avatar.vrm
+        │                                     ├─ ツール: show_avatar
+        │                                     └─ リソース: ui://vroid-demo/view-v1 (単一 HTML)
+        └─ サンドボックスの iframe (ビュー) ──fetch──▶ Worker の静的アセット /avatar.vrm
 ```
 
-- Three.js and `@pixiv/three-vrm` are bundled into the view HTML (no CDN, so only the Worker origin needs to be allowed by CSP)
-- The VRM is too large to inline, so the view fetches it from Workers static assets (per-file limit is 25 MiB)
+- Three.js と `@pixiv/three-vrm` はビューの HTML にバンドルする。CDN を使わないので、CSP で許可するのは Worker のオリジンだけで済む
+- VRM は大きすぎて HTML に埋め込めないので、ビューが Workers の静的アセットから取得する。静的アセットは 1 ファイル 25 MiB まで
+- VRM の URL は、Worker がリクエストのオリジンから組み立てて `show_avatar` の `structuredContent.avatarUrl` で渡す。CSP の `connectDomains` も同じオリジンにする。そのため本番と `wrangler dev` で設定を書き換える必要はない
+- Worker のルーティングは Hono で書いている。`/mcp` は agents の `createMcpHandler` に渡し、CORS と Host/Origin の検証はそちらに任せる
 
-## Project layout
+## ファイル
 
 ```
 mcp-apps-vroid-demo/
-├─ public/              # Workers static assets
-│  ├─ avatar.vrm        # renamed from AvatarSample_H-lite.vrm
-│  └─ _headers          # CORS for the sandboxed iframe
-├─ view/
+├─ public/              # Workers の静的アセット
+│  ├─ avatar.vrm
+│  └─ _headers          # サンドボックスの iframe から読めるよう CORS を付ける
+├─ shared/placement.ts  # show_avatar の structuredContent の型 (Worker とビューで共有)
+├─ view/                # ビュー (Vite で単一 HTML にする)
 │  ├─ index.html
 │  └─ main.ts
-├─ src/
-│  └─ index.ts          # Worker + MCP server
+├─ src/index.ts         # Worker + MCP サーバー
+├─ scripts/smoke.mjs    # MCP の応答と VRM の配信を確かめるスクリプト
 ├─ vite.config.ts
-├─ wrangler.jsonc
-└─ package.json
+└─ wrangler.jsonc
 ```
 
-## Steps
+## バージョンの組み合わせ
 
-### 1. Initialize
+`agents` は `@modelcontextprotocol/server` (SDK v2) の特定のバージョンを peerDependencies で指定しているので、`package.json` では両方を完全一致で固定している。今の組み合わせは `agents@0.35.0` と `@modelcontextprotocol/server@2.4.0`、`@modelcontextprotocol/ext-apps@2.0.4`。`agents` を上げるときは `npm view agents peerDependencies` で対応する server のバージョンを確認してから一緒に上げる。
+
+## 使い方
 
 ```sh
-npm init -y
-npm i agents @modelcontextprotocol/server @modelcontextprotocol/ext-apps zod three @pixiv/three-vrm
-npm i -D wrangler vite vite-plugin-singlefile typescript @types/three
-mkdir public view src
-mv AvatarSample_H-lite.vrm public/avatar.vrm
+npm install
+npm run dev        # ビューをビルドして wrangler dev を起動 (http://127.0.0.1:8787)
+npm run typecheck  # wrangler types で型を生成してから Worker とビューを型チェック
+npm run deploy     # ビューをビルドしてデプロイ
 ```
 
-> Version pairing matters. `agents` requires an exact `@modelcontextprotocol/server` (v2) version, and `@modelcontextprotocol/ext-apps` v2 pairs with the v2 server. Check the versions listed in the Cloudflare Agents docs (Handler API) and pin them.
+`npm install` のあと、esbuild と workerd の install script が `allowScripts` で許可されていないと vite と wrangler が動かない。警告が出たら `npm install-scripts approve esbuild workerd` を実行する。
 
-### 2. Static asset CORS
-
-`public/_headers`:
-
-```
-/avatar.vrm
-  Access-Control-Allow-Origin: *
-```
-
-The view runs on a host-owned sandbox origin (e.g. `*.claudemcpcontent.com` on Claude), so the VRM fetch is cross-origin.
-
-### 3. View
-
-`view/index.html`:
-
-```html
-<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <style>
-      html, body { margin: 0; height: 100%; }
-      canvas { display: block; width: 100%; height: 420px; }
-      #status { position: absolute; top: 8px; left: 8px; font: 12px system-ui; }
-    </style>
-  </head>
-  <body>
-    <div id="status">Loading…</div>
-    <script type="module" src="./main.ts"></script>
-  </body>
-</html>
-```
-
-`view/main.ts`:
-
-```ts
-import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
-import { App } from "@modelcontextprotocol/ext-apps";
-
-const ASSET_ORIGIN = import.meta.env.VITE_ASSET_ORIGIN as string; // e.g. https://mcp-apps-vroid-demo.<subdomain>.workers.dev
-const status = document.getElementById("status")!;
-
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-document.body.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
-camera.position.set(0, 1.4, 4);
-camera.lookAt(0, 1, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
-scene.add(new THREE.GridHelper(10, 10));
-
-function resize() {
-  const w = renderer.domElement.clientWidth;
-  const h = renderer.domElement.clientHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-}
-window.addEventListener("resize", resize);
-resize();
-
-let vrm: VRM | undefined;
-let target = { x: 0, z: 0 };
-
-const loader = new GLTFLoader();
-loader.register((parser) => new VRMLoaderPlugin(parser));
-loader.load(
-  `${ASSET_ORIGIN}/avatar.vrm`,
-  (gltf) => {
-    vrm = gltf.userData.vrm as VRM;
-    VRMUtils.rotateVRM0(vrm);
-    scene.add(vrm.scene);
-    vrm.scene.position.set(target.x, 0, target.z);
-    status.textContent = `(${target.x}, ${target.z})`;
-  },
-  (e) => { if (e.total) status.textContent = `Loading ${Math.round((e.loaded / e.total) * 100)}%`; },
-  (err) => { status.textContent = `Load failed: ${String(err)}`; },
-);
-
-const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => {
-  vrm?.update(clock.getDelta());
-  renderer.render(scene, camera);
-});
-
-const app = new App({ name: "VRoid Demo View", version: "0.1.0" });
-app.ontoolresult = ({ structuredContent }) => {
-  const sc = structuredContent as { x?: number; z?: number } | undefined;
-  target = { x: sc?.x ?? 0, z: sc?.z ?? 0 };
-  vrm?.scene.position.set(target.x, 0, target.z);
-  status.textContent = `(${target.x}, ${target.z})`;
-};
-await app.connect();
-```
-
-`vite.config.ts`:
-
-```ts
-import { defineConfig } from "vite";
-import { viteSingleFile } from "vite-plugin-singlefile";
-
-export default defineConfig({
-  root: "view",
-  plugins: [viteSingleFile()],
-  build: { outDir: "../dist-view", emptyOutDir: true },
-});
-```
-
-### 4. Worker + MCP server
-
-`wrangler.jsonc`:
-
-```jsonc
-{
-  "name": "mcp-apps-vroid-demo",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "assets": { "directory": "./public" },
-  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }]
-}
-```
-
-Requests matching a file in `public/` are served as assets; everything else (`/mcp`) reaches the Worker.
-
-`src/index.ts`:
-
-```ts
-import { createMcpHandler } from "agents/mcp/server";
-import { McpServer } from "@modelcontextprotocol/server";
-import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-import { z } from "zod";
-import viewHtml from "../dist-view/index.html";
-
-const VIEW_URI = "ui://vroid-demo/view";
-const ASSET_ORIGIN = "https://mcp-apps-vroid-demo.<subdomain>.workers.dev";
-
-function buildServer() {
-  const server = new McpServer({ name: "vroid-demo", version: "0.1.0" });
-
-  registerAppTool(
-    server,
-    "show_avatar",
-    {
-      title: "Show avatar",
-      description: "Show the VRoid avatar standing at (x, z) on the ground. Spawn point is (0, 0).",
-      inputSchema: z.object({
-        x: z.number().min(-5).max(5).default(0),
-        z: z.number().min(-5).max(5).default(0),
-      }),
-      _meta: { ui: { resourceUri: VIEW_URI } },
-    },
-    async ({ x, z: zPos }) => ({
-      content: [{ type: "text", text: `Avatar placed at (${x}, ${zPos}).` }],
-      structuredContent: { x, z: zPos },
-    }),
-  );
-
-  registerAppResource(server, "VRoid view", VIEW_URI, { description: "3D view of the avatar" }, async () => ({
-    contents: [{
-      uri: VIEW_URI,
-      mimeType: RESOURCE_MIME_TYPE,
-      text: viewHtml,
-      _meta: { ui: { csp: { connectDomains: [ASSET_ORIGIN] } } },
-    }],
-  }));
-
-  return server;
-}
-
-const handler = createMcpHandler(buildServer);
-
-export default {
-  fetch(request: Request, env: unknown, ctx: ExecutionContext) {
-    const url = new URL(request.url);
-    if (url.pathname === "/mcp") return handler(request, env, ctx);
-    return new Response("Not found", { status: 404 });
-  },
-};
-```
-
-> `inputSchema` format and handler options differ between MCP SDK v1 and v2. If types don't line up, follow the ext-apps and Cloudflare Handler API docs for the versions you pinned. Do not `export default` the handler directly (Wrangler treats a default-exported function as a `WorkerEntrypoint`).
-
-Add a module declaration for the HTML import (`src/env.d.ts`):
-
-```ts
-declare module "*.html" {
-  const html: string;
-  export default html;
-}
-```
-
-### 5. Build and deploy
+動作確認は `scripts/smoke.mjs` で行う。引数を省略すると `wrangler dev` に、URL を渡すとその Worker に問い合わせる。
 
 ```sh
-# First deploy to learn the workers.dev URL, then set ASSET_ORIGIN in both files
-VITE_ASSET_ORIGIN=https://mcp-apps-vroid-demo.<subdomain>.workers.dev npx vite build
-npx wrangler deploy
+node scripts/smoke.mjs
+node scripts/smoke.mjs https://mcp-apps-vroid-demo.mofumofupop.workers.dev
 ```
 
-Sanity checks (Git Bash):
+確かめているのは次の項目。
 
-```sh
-URL=https://mcp-apps-vroid-demo.<subdomain>.workers.dev
-curl -sS -X POST $URL/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'          # show_avatar has _meta.ui.resourceUri
-curl -sS -X POST $URL/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"ui://vroid-demo/view"}}'  # mimeType text/html;profile=mcp-app
-curl -sI $URL/avatar.vrm                                                    # 200 + Access-Control-Allow-Origin
-```
+- `tools/list` に `show_avatar` があり、`_meta.ui.resourceUri` が付いている
+- `resources/read` のビューの mimeType が `text/html;profile=mcp-app` で、CSP の `connectDomains` が入っている
+- `tools/call` の `structuredContent` に座標と `avatarUrl` が入っている
+- `avatar.vrm` が 200 を返し、`Access-Control-Allow-Origin: *` が付いている
 
-Local iteration before touching real hosts: use MCPJam or the ext-apps `basic-host` example against `npx wrangler dev`.
+実際のホストで試す前にビューを確かめたいときは、MCPJam か ext-apps の `basic-host` サンプルを `npm run dev` の Worker につなぐ。
 
-### 6. Test in Claude
+## Claude で試す
 
-1. Settings → Connectors → Add custom connector → `https://…workers.dev/mcp` (Free plan allows one custom connector)
-2. New chat, enable the connector, ask: "Show the avatar" → allow the app (Allow / Always allow)
-3. Ask: "Move the avatar to x=2, z=-1"
-4. If the frame is blank: open developer tools and look for CSP violations or VRM fetch errors
+1. 設定 → コネクタ → カスタムコネクタを追加 → `https://mcp-apps-vroid-demo.mofumofupop.workers.dev/mcp` を入力する。Free プランではカスタムコネクタを 1 つしか追加できない
+2. 新しいチャットでコネクタを有効にし、「アバターを表示して」と頼む。アプリの許可を求められたら許可する
+3. 「アバターを x=2, z=-1 に移動して」と頼む
+4. ビューが真っ白なら、開発者ツールで CSP 違反か VRM の取得エラーが出ていないかを見る
 
-### 7. Test in ChatGPT
+## ChatGPT で試す
 
-1. Settings → Apps → Advanced settings → enable Developer mode
-2. Create app → MCP server URL `https://…workers.dev/mcp`, no auth
-3. New chat, select the app, run the same prompts as Claude
-4. Note: plan availability differs between OpenAI docs (Plus/Pro vs Business/Enterprise/Edu). Record which plan was used
+1. 設定 → アプリ → 詳細設定 → 開発者モードを有効にする
+2. アプリを作成し、MCP サーバーの URL に `https://mcp-apps-vroid-demo.mofumofupop.workers.dev/mcp` を入れる。認証はなし
+3. 新しいチャットでアプリを選び、Claude と同じ頼み方で試す
+4. 開発者モードを使えるプランは OpenAI のドキュメントによって Plus/Pro と書かれていたり Business/Enterprise/Edu と書かれていたりする。試したプランを確認項目の表に書いておく
 
-## Troubleshooting
+## うまくいかないとき
 
-| Symptom | Likely cause |
+| 症状 | 考えられる原因 |
 |---|---|
-| Tool runs, no view | Missing `_meta.ui.resourceUri`, wrong MIME type, or host does not render MCP Apps |
-| View blank, CSP error | Worker origin missing from `connectDomains` |
-| VRM fetch blocked by CORS | `_headers` not deployed or path mismatch |
-| Old view after redeploy | Host cached the resource; change `VIEW_URI` (e.g. `ui://vroid-demo/view-v2`) |
-| Claude rejects `ui.domain` | Only set `ui.domain` if needed; Claude requires its hashed `*.claudemcpcontent.com` format |
-| Avatar faces away | VRM 0.x orientation; `VRMUtils.rotateVRM0` handles it, remove if the model is VRM 1.0 |
+| ツールは動くがビューが出ない | `_meta.ui.resourceUri` がない、MIME タイプが違う、ホストが MCP Apps に対応していない |
+| ビューが真っ白で CSP エラーが出る | `connectDomains` に Worker のオリジンが入っていない |
+| VRM の取得が CORS で止まる | `_headers` がデプロイされていないか、パスが違う |
+| 再デプロイしても古いビューが出る | ホストがリソースをキャッシュしている。`src/index.ts` の `VIEW_URI` の末尾 (`view-v1`) を上げる |
+| Claude が `ui.domain` を拒否する | `ui.domain` は必要なときだけ設定する。Claude ではハッシュを含む `*.claudemcpcontent.com` の形式でなければならない |
+| アバターが後ろを向いている | VRM 0.x の向きの問題。`VRMUtils.rotateVRM0` で回している。VRM 1.0 では何もしない |
+| `vite build` が `@tailwindcss/postcss` が見つからないと言って失敗する | 親ディレクトリの `postcss.config.mjs` を読んでいる。`vite.config.ts` で空の PostCSS 設定を指定して避けている |
 
-## Notes
+## メモ
 
-- The endpoint has no authentication. Keep the URL private and tear it down after testing
-- Check the VRM's license before publishing anything that bundles it
-- References: MCP Apps docs (apps.extensions.modelcontextprotocol.io), Claude MCP Apps docs (claude.com/docs/connectors/building/mcp-apps), Cloudflare Agents Handler API, `@pixiv/three-vrm`
+- エンドポイントに認証はない。URL を広めず、検証が終わったら Worker を削除する
+- VRM を含むものを公開する前に、モデルのライセンスを確認する
+- 参考: MCP Apps のドキュメント (apps.extensions.modelcontextprotocol.io)、Claude の MCP Apps のドキュメント (claude.com/docs/connectors/building/mcp-apps)、Cloudflare Agents の Handler API、`@pixiv/three-vrm`
