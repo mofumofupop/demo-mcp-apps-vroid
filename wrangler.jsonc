@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mcp-apps-vroid-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // public/ にあるファイルへのリクエストはアセットとして返り、それ以外 (/mcp) が Worker に届く
+  "assets": { "directory": "./public" },
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  }
+}
