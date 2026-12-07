@@ -8,7 +8,7 @@ import viewHtml from "../dist-view/index.html";
 import type { AvatarPlacement } from "../shared/placement";
 
 // ホストはこの URI でビューをキャッシュするので、ビューを変えたら末尾のバージョンを上げる
-const VIEW_URI = "ui://vroid-demo/view-v1";
+const VIEW_URI = "ui://vroid-demo/view-v2";
 const AVATAR_PATH = "/avatar.vrm";
 
 function buildServer({ requestInfo }: McpRequestContext): McpServer {
@@ -22,17 +22,25 @@ function buildServer({ requestInfo }: McpRequestContext): McpServer {
     {
       title: "アバターを表示",
       description:
-        "Show the VRoid avatar standing at (x, z) on the ground in a 3D view. The spawn point is (0, 0). Call again with other coordinates to move it.",
+        "Show the VRoid avatar standing at (x, z) on the ground in a 3D view. The spawn point is (0, 0). " +
+        "To move the avatar, call again with the new (x, z) and pass its last position as from_x/from_z; " +
+        "the view then shows the avatar walking from there.",
       inputSchema: z.object({
         x: z.number().min(-5).max(5).default(0).describe("Left/right position in meters"),
         z: z.number().min(-5).max(5).default(0).describe("Front/back position in meters (positive is toward the camera)"),
+        from_x: z.number().min(-5).max(5).optional().describe("x of the avatar's last position, when moving it"),
+        from_z: z.number().min(-5).max(5).optional().describe("z of the avatar's last position, when moving it"),
       }),
       _meta: { ui: { resourceUri: VIEW_URI } },
     },
-    async ({ x, z: zPos }) => {
-      const placement: AvatarPlacement = { x, z: zPos, avatarUrl: `${workerOrigin}${AVATAR_PATH}` };
+    async ({ x, z: zPos, from_x, from_z }) => {
+      const from = from_x !== undefined && from_z !== undefined ? { x: from_x, z: from_z } : undefined;
+      const placement: AvatarPlacement = { x, z: zPos, from, avatarUrl: `${workerOrigin}${AVATAR_PATH}` };
+      const text = from
+        ? `Avatar walked from (${from.x}, ${from.z}) to (${x}, ${zPos}).`
+        : `Avatar placed at (${x}, ${zPos}).`;
       return {
-        content: [{ type: "text", text: `Avatar placed at (${x}, ${zPos}).` }],
+        content: [{ type: "text", text }],
         structuredContent: placement,
       };
     },

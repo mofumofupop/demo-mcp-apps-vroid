@@ -3,6 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { App, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { isAvatarPlacement, type AvatarPlacement } from "../shared/placement";
+import { ProceduralWalk } from "./walk";
 
 const statusLabel = document.getElementById("status")!;
 const displayModeButton = document.getElementById("display-mode") as HTMLButtonElement;
@@ -13,8 +14,8 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
-camera.position.set(0, 2.2, 9);
-camera.lookAt(0, 0.9, 0);
+camera.position.set(0, 3.5, 12);
+camera.lookAt(0, 0.6, 0);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
 const sun = new THREE.DirectionalLight(0xffffff, 1.5);
 sun.position.set(1, 2, 3);
@@ -30,14 +31,52 @@ function fitRendererToCanvas() {
 }
 new ResizeObserver(fitRendererToCanvas).observe(renderer.domElement);
 
-let vrm: VRM | undefined;
-let loadedAvatarUrl: string | undefined;
-let placement: AvatarPlacement | undefined;
+const WALK_SPEED_METERS_PER_SECOND = 1.2;
+const TURN_RATE = 8;
+const ARRIVAL_DISTANCE = 0.01;
 
-function showPlacement() {
-  if (!vrm || !placement) return;
-  vrm.scene.position.set(placement.x, 0, placement.z);
+// rotateVRM0 が vrm.scene.rotation を使うので、移動と向きはこの親グループに持たせる
+const avatarRoot = new THREE.Group();
+scene.add(avatarRoot);
+const clock = new THREE.Clock();
+
+let vrm: VRM | undefined;
+let walk: ProceduralWalk | undefined;
+let loadedAvatarUrl: string | undefined;
+let destination: THREE.Vector3 | undefined;
+// カメラ (+Z) を向くのが 0。歩いている間は進行方向、着いたらカメラ側へ戻す
+let targetYaw = 0;
+
+function receivePlacement(placement: AvatarPlacement) {
+  const isFirstPlacement = destination === undefined;
+  destination = new THREE.Vector3(placement.x, 0, placement.z);
+  if (isFirstPlacement) {
+    const start = placement.from ?? placement;
+    avatarRoot.position.set(start.x, 0, start.z);
+  }
   statusLabel.textContent = `(${placement.x}, ${placement.z})`;
+}
+
+function stepTowardDestination(deltaSeconds: number): boolean {
+  if (!destination) return false;
+  const remaining = destination.clone().sub(avatarRoot.position);
+  const distance = remaining.length();
+  const isWalking = distance > ARRIVAL_DISTANCE;
+  if (isWalking) {
+    const step = Math.min(distance, WALK_SPEED_METERS_PER_SECOND * deltaSeconds);
+    avatarRoot.position.addScaledVector(remaining.normalize(), step);
+    targetYaw = Math.atan2(remaining.x, remaining.z);
+  } else {
+    avatarRoot.position.copy(destination);
+    targetYaw = 0;
+  }
+  avatarRoot.rotation.y = lerpAngle(avatarRoot.rotation.y, targetYaw, Math.min(1, TURN_RATE * deltaSeconds));
+  return isWalking;
+}
+
+function lerpAngle(from: number, to: number, t: number) {
+  const shortestDelta = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  return from + shortestDelta * t;
 }
 
 async function loadAvatar(avatarUrl: string) {
@@ -53,31 +92,37 @@ async function loadAvatar(avatarUrl: string) {
     VRMUtils.rotateVRM0(loaded);
     vrm?.scene.removeFromParent();
     vrm = loaded;
-    scene.add(vrm.scene);
-    showPlacement();
+    walk = new ProceduralWalk(loaded);
+    avatarRoot.add(vrm.scene);
+    // 読み込みに時間がかかっても、表示された時点の時刻から歩き始める
+    clock.getDelta();
   } catch (error) {
     loadedAvatarUrl = undefined;
     statusLabel.textContent = `読み込み失敗: ${String(error)}`;
   }
 }
 
-const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  vrm?.update(clock.getDelta());
+  const deltaSeconds = clock.getDelta();
+  if (vrm && walk) {
+    walk.update(deltaSeconds, stepTowardDestination(deltaSeconds));
+    vrm.update(deltaSeconds);
+  }
   renderer.render(scene, camera);
 });
 
 const app = new App({ name: "VRoid Demo View", version: "0.1.0" });
 
-app.ontoolresult = ({ structuredContent }) => {
-  if (!isAvatarPlacement(structuredContent)) {
+function showAvatar(placement: unknown) {
+  if (!isAvatarPlacement(placement)) {
     statusLabel.textContent = "ツールの結果に座標がありません";
     return;
   }
-  placement = structuredContent;
+  receivePlacement(placement);
   if (placement.avatarUrl !== loadedAvatarUrl) void loadAvatar(placement.avatarUrl);
-  showPlacement();
-};
+}
+
+app.ontoolresult = ({ structuredContent }) => showAvatar(structuredContent);
 
 function applyHostContext(context: McpUiHostContext | undefined) {
   if (!context) return;
@@ -99,5 +144,27 @@ displayModeButton.addEventListener("click", async () => {
   applyHostContext({ displayMode: result.mode });
 });
 
-await app.connect();
-applyHostContext(app.getHostContext());
+const isEmbeddedInHost = window.parent !== window;
+if (isEmbeddedInHost) {
+  await app.connect();
+  applyHostContext(app.getHostContext());
+} else {
+  showAvatar(readPlacementFromQuery());
+}
+
+/**
+ * ホストなしでビューを直接開いたときの確認用。例:
+ * `?avatarUrl=http://127.0.0.1:8787/avatar.vrm&from_x=-3&from_z=-2&x=2&z=1`
+ */
+function readPlacementFromQuery(): unknown {
+  const params = new URLSearchParams(location.search);
+  const numberParam = (name: string) => (params.has(name) ? Number(params.get(name)) : undefined);
+  const fromX = numberParam("from_x");
+  const fromZ = numberParam("from_z");
+  return {
+    x: numberParam("x") ?? 0,
+    z: numberParam("z") ?? 0,
+    from: fromX !== undefined && fromZ !== undefined ? { x: fromX, z: fromZ } : undefined,
+    avatarUrl: params.get("avatarUrl") ?? "/avatar.vrm",
+  };
+}

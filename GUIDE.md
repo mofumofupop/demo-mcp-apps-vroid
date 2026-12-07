@@ -7,8 +7,11 @@ Cloudflare Workers 上の MCP サーバーから Three.js で描いた VRM ア�
 ## 範囲
 
 - ツールは `show_avatar` の 1 つだけ。ビューを開き、地面の `(x, z)` にアバターを立たせる。初期位置は `(0, 0)`
-- 移動アニメーション、モーション、複数ユーザー、AI との会話は扱わない
-- モデルは VRoid のサンプル `AvatarSample_H-lite.vrm` (約 18.9 MB) を `public/avatar.vrm` として置いている
+- 移動前の位置 `from_x`/`from_z` を渡すと、ビューはそこから `(x, z)` まで歩かせる。歩行モーションは VRM のボーンをコードで回して作っていて、モーションファイルは使わない
+- 複数ユーザーと AI との会話は扱わない
+- モデルは VRoid のサンプル `AvatarSample_H-lite.vrm` (VRM 1.0、約 18.9 MB) を `public/avatar.vrm` として置いている
+
+Claude では `show_avatar` を呼ぶたびに新しいビューが表示される。新しいビューは前のビューの状態を受け継がないので、移動前の位置はツールの引数で受け取る。
 
 ## 確認すること
 
@@ -17,7 +20,7 @@ Cloudflare Workers 上の MCP サーバーから Three.js で描いた VRM ア�
 | 1 | コネクタを追加でき、`show_avatar` が呼ばれる | | |
 | 2 | ビューが表示される (iframe が出る) | | |
 | 3 | WebGL が動き、Worker から VRM を読み込める | | |
-| 4 | 別の `x`/`z` で呼び直すとアバターが移動する | | |
+| 4 | 別の `x`/`z` で呼び直すとアバターが移動前の位置から歩く | | |
 | 5 | 表示モードの切り替え (インライン/全画面) | | |
 | 6 | モバイルアプリでもビューが表示される | | |
 
@@ -26,7 +29,7 @@ Cloudflare Workers 上の MCP サーバーから Three.js で描いた VRM ア�
 ```
 Claude / ChatGPT ──MCP (Streamable HTTP)──▶ Worker /mcp
         │                                     ├─ ツール: show_avatar
-        │                                     └─ リソース: ui://vroid-demo/view-v1 (単一 HTML)
+        │                                     └─ リソース: ui://vroid-demo/view-v2 (単一 HTML)
         └─ サンドボックスの iframe (ビュー) ──fetch──▶ Worker の静的アセット /avatar.vrm
 ```
 
@@ -45,7 +48,8 @@ mcp-apps-vroid-demo/
 ├─ shared/placement.ts  # show_avatar の structuredContent の型 (Worker とビューで共有)
 ├─ view/                # ビュー (Vite で単一 HTML にする)
 │  ├─ index.html
-│  └─ main.ts
+│  ├─ main.ts
+│  └─ walk.ts          # 歩行モーション
 ├─ src/index.ts         # Worker + MCP サーバー
 ├─ scripts/smoke.mjs    # MCP の応答と VRM の配信を確かめるスクリプト
 ├─ vite.config.ts
@@ -81,7 +85,13 @@ node scripts/smoke.mjs https://mcp-apps-vroid-demo.mofumofupop.workers.dev
 - `tools/call` の `structuredContent` に座標と `avatarUrl` が入っている
 - `avatar.vrm` が 200 を返し、`Access-Control-Allow-Origin: *` が付いている
 
-実際のホストで試す前にビューを確かめたいときは、MCPJam か ext-apps の `basic-host` サンプルを `npm run dev` の Worker につなぐ。
+ビューの見た目だけを確かめたいときは、`npm run dev` とは別に `npx vite` を起動し、ブラウザで次の URL を直接開く。ホストの iframe の外で開いたビューは、ツールの結果の代わりに URL パラメーターから座標を読む。
+
+```
+http://localhost:5173/?avatarUrl=http://127.0.0.1:8787/avatar.vrm&from_x=-4&from_z=0&x=4&z=0
+```
+
+ホストとのやりとりまで確かめたいときは、MCPJam か ext-apps の `basic-host` サンプルを `npm run dev` の Worker につなぐ。
 
 ## Claude で試す
 
@@ -104,9 +114,9 @@ node scripts/smoke.mjs https://mcp-apps-vroid-demo.mofumofupop.workers.dev
 | ツールは動くがビューが出ない | `_meta.ui.resourceUri` がない、MIME タイプが違う、ホストが MCP Apps に対応していない |
 | ビューが真っ白で CSP エラーが出る | `connectDomains` に Worker のオリジンが入っていない |
 | VRM の取得が CORS で止まる | `_headers` がデプロイされていないか、パスが違う |
-| 再デプロイしても古いビューが出る | ホストがリソースをキャッシュしている。`src/index.ts` の `VIEW_URI` の末尾 (`view-v1`) を上げる |
+| 再デプロイしても古いビューが出る | ホストがリソースをキャッシュしている。`src/index.ts` の `VIEW_URI` の末尾 (`view-v2`) を上げる |
 | Claude が `ui.domain` を拒否する | `ui.domain` は必要なときだけ設定する。Claude ではハッシュを含む `*.claudemcpcontent.com` の形式でなければならない |
-| アバターが後ろを向いている | VRM 0.x の向きの問題。`VRMUtils.rotateVRM0` で回している。VRM 1.0 では何もしない |
+| VRM 0.x のモデルが後ろを向いている | VRM 0.x は -Z を向いている。`VRMUtils.rotateVRM0` で回している。今のモデルは VRM 1.0 なので何もしない |
 | `vite build` が `@tailwindcss/postcss` が見つからないと言って失敗する | 親ディレクトリの `postcss.config.mjs` を読んでいる。`vite.config.ts` で空の PostCSS 設定を指定して避けている |
 
 ## メモ
