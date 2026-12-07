@@ -1,6 +1,8 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { McpServer, type McpRequestContext } from "@modelcontextprotocol/server";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import { Hono } from "hono";
+import { logger } from "hono/logger";
 import { z } from "zod";
 import viewHtml from "../dist-view/index.html";
 import type { AvatarPlacement } from "../shared/placement";
@@ -50,11 +52,14 @@ function buildServer({ requestInfo }: McpRequestContext): McpServer {
   return server;
 }
 
+// CORS、Host/Origin の検証、/mcp 以外のパスの拒否はこのハンドラが行う
 const mcpHandler = createMcpHandler(buildServer);
 
-// ハンドラ関数を直接 default export すると、Wrangler が WorkerEntrypoint とみなしてしまうためオブジェクトで包む
-export default {
-  fetch(request, env, ctx) {
-    return mcpHandler(request, env, ctx);
-  },
-} satisfies ExportedHandler;
+const app = new Hono<{ Bindings: Env }>();
+
+app.use(logger());
+app.get("/", (c) => c.text("mcp-apps-vroid-demo: MCP endpoint is /mcp"));
+// Hono の executionCtx は型が Workers の ExecutionContext の一部だけを宣言しているが、実体は runtime が渡したものそのもの
+app.all("/mcp", (c) => mcpHandler(c.req.raw, c.env, c.executionCtx as ExecutionContext));
+
+export default app;
