@@ -9,7 +9,7 @@ Cloudflare Workers 上の MCP サーバーから Three.js で描いた VRM ア�
 - ツールは `show_avatar` の 1 つだけ。ビューを開き、地面の `(x, z)` にアバターを立たせる。初期位置は `(0, 0)`
 - 移動前の位置 `from_x`/`from_z` を渡すと、ビューはそこから `(x, z)` まで歩かせる。歩行モーションは VRM のボーンをコードで回して作っていて、モーションファイルは使わない
 - 複数ユーザーと AI との会話は扱わない
-- モデルは VRoid のサンプル `AvatarSample_H-lite.vrm` (VRM 1.0、約 18.9 MB) を `public/avatar.vrm` として置いている
+- モデルは VRM コンソーシアムの仕様のリポジトリ (vrm-c/vrm-specification) にあるサンプル `VRM1_Constraint_Twist_Sample.vrm` (VRM 1.0、約 10.8 MB) を `public/avatar.vrm` として置いている。作者は pixiv Inc.、ライセンスは VRM Public License 1.0 (https://vrm.dev/licenses/1.0/) で、ファイルのメタデータでは再配布、改変しての再配布、法人の商用利用を許可し、クレジットの表記は不要としている
 
 Claude では `show_avatar` を呼ぶたびに新しいビューが表示される。新しいビューは前のビューの状態を受け継がないので、移動前の位置はツールの引数で受け取る。
 
